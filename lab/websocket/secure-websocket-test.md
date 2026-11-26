@@ -9,8 +9,17 @@ description: Exercising the secure websocket client against the server.
 
 ```js
 import SecureWebSocketClient from "/lab/websocket/SecureWebSocketClient.js";
+import * as crypto from "/lab/websocket/crypto.js";
 
-const socket = await SecureWebSocketClient.create("alice", () => {});
+// A client is a keypair plus its contact map; the server routes by publicKeyString.
+const keys = crypto.generateEncryptionKeys();
+const user = {
+  publicKeyString: keys.publicKeyString,
+  privateKeyBits: keys.privateKeyBits,
+  contacts: {},
+};
+
+const socket = await SecureWebSocketClient.create(user, () => {});
 
 console.log("registered:", socket.isRegistered);
 ```

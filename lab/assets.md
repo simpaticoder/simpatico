@@ -11,12 +11,12 @@ A markdown file is not only a page and not only a JavaScript module. The same
 `@module` directive works for **CSS, HTML, and SVG**, and the fenced language
 decides the content type the reflector serves:
 
-| fence  | directive prefix | served as            | consumed with |
-|--------|------------------|----------------------|---------------|
-| `js`   | `///`            | `application/javascript` | `import`   |
-| `css`  | `/***`           | `text/css`           | `<link>`      |
-| `html` | `<!---`          | `text/html`          | `fetch` / inject |
-| `svg`  | `@module`        | `image/svg+xml`      | `<img>`       |
+| fence  | directive prefix | served as                | consumed with    |
+|--------|------------------|--------------------------|------------------|
+| `js`   | `///`            | `application/javascript` | `import`         |
+| `css`  | `/***`           | `text/css`               | `<link>`         |
+| `html` | `<!---`          | `text/html`              | `fetch` / inject |
+| `svg`  | `@module`        | `image/svg+xml`          | `<img>`          |
 
 The prefixes are litmd's existing "do not execute this block inline" signals,
 so each resource is displayed in the page but never run as part of it. This
