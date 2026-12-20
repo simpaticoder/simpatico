@@ -566,6 +566,22 @@ export class Reflector {
       };
     }
 
+    // Serve an index through its directory URL (`/dir/`), not `/dir`.
+    // Without the trailing slash, relative links and fetches in the page
+    // resolve against the parent directory and break.
+    const urlPath = req.url.split("?")[0];
+    if (
+      !urlPath.endsWith("/") &&
+      !/\.[^/]+$/.test(urlPath) &&
+      /^index\.[^/]+$/i.test(path.basename(fileName))
+    ) {
+      const query = req.url.slice(urlPath.length);
+      res.writeHead(302, { Location: `${urlPath}/${query}` });
+      res.end();
+
+      return { status: 302, duration: performance.now() - started };
+    }
+
     // A markdown file can also be the source of loadable ES modules. Request
     // /lab/viz.md?module=field to get the `@module field` fence compiled as
     // JavaScript, so other literate pages can `import` it directly.
