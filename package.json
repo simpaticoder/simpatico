@@ -15,10 +15,11 @@
   "bin": {
     "simpatico": "./reflector.js",
     "blog": "./lib/blog.js",
-    "make-certs": "./make-certs.sh"
+    "make-certs": "./make-certs.sh",
+    "gitterm": "./bin/gitterm.js"
   },
   "scripts": {
-    "test": "node ./test/test.js",
+    "test": "node --test test/",
     "start": "node ./reflector.js",
     "blog": "node ./lib/blog.js",
     "copy-vendor": "cp ./node_modules/github-markdown-css/github-markdown.css ./vendor/",
