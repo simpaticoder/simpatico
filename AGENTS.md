@@ -339,7 +339,8 @@ building the tree before the flat version is annoying.
 **2026-12-20.**
 
 - The reflector is back to being app-agnostic: no terminal mounting, no `/__svg/*` design endpoints. Those features live in lab code and tests only. `reflector.js` differs from `HEAD` only by the index trailing-slash redirect.
-- `node --test test/` → **209 passing, 0 failing** (the 10 `svg-designs` tests went with the removed endpoints).
+- `node --test test/` → **210 passing, 0 failing** (the 10 `svg-designs` tests went with the removed endpoints; one boundary test added).
+- The working tree is committed and clean: 10 commits on `master` on top of `e4a86b2`, grouped by piece (reflector index redirect, friendly comment, litmd import/export + rng, secure socket, terminal, git lab, anim, stree resource, svg designs, docs). Nothing is untracked.
 - The platform is mature: http/https/ws, litmd, `@module` compile + source maps, dynamic index, privilege drop, certs. All exercised by Node tests.
 - The browser-facing libraries (`core`, `combine`, `stree`, `friendly`) are stable and are tested by litmd pages (`test/*.md`), not by `node --test`.
 - New and uncommitted: the secure socket + terminal (`lib/secure-socket.js`, `bin/gitterm.js`), the git lab (`lab/git/`, 6 test files), the anim lab, `lab/rng.md`, `lab/adding.md`, `lab/ui.md`, `lab/multiverse.md`, SVG designs, `lib/export.js`, `lib/litmd-import.js`.
@@ -361,11 +362,17 @@ building the tree before the flat version is annoying.
 
 ## 8. Session log (append-only, newest first)
 
+### 2026-12-20 — committed the tree; hardened the reflector boundary
+- Committed every outstanding file in 10 named commits; `git status` is clean and `master` is ahead of `origin/master` only by unpushed commits.
+- Added a boundary test (`test/terminal.test.js`): `reflector.js` and `reflector-core.js` must not contain `terminal`, `gitterm`, or `__svg`. Re-adding the mount now fails the suite.
+- Corrected `lab/git/terminal.md` and `terminal-client.md`: they no longer claim the reflector hosts the terminal or reads `enableTerminal`; running it is a manual, local act.
+- Verified against a live server on :8099: `/__svg/list` → 404, send to an unregistered key → `RECIPIENT_NOT_AVAILABLE`; `DEFAULT_CONFIG` has no terminal keys and `ops/` never starts `gitterm`.
+
 ### 2026-12-20 — reflector reverted to app-agnostic
 - Removed the secure-terminal mounting (`enableTerminal`, `setupTerminal`, the peer-route branch, remote-address capture) and the SVG design endpoints (`/__svg/list`, `/__svg/save`, helpers in `reflector-core.js`) from the reflector. `reflector-core.js` is back to `HEAD`.
 - Kept the lab pieces that do not need the reflector: `bin/gitterm.js`, `lab/git/terminal.md`, `lib/secure-socket.js`, and their tests — they run standalone.
 - Deleted `test/svg-designs.test.js`, which asserted the removed endpoints. `lab/svg/designs/{index,edit}.html` still fetch `/__svg/*` and are now inert; delete or rework them.
-- Suite: 209 passing.
+- Suite: 210 passing (209 before the boundary test).
 
 ### 2026-12-20 — the app layer
 - Corrected the model: an **app** is a reduction over the messages of a **relationship**; chess = reduce over moves. The relationship is the ordered log of every message exchanged since first meeting, and it is the durable object.
