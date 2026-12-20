@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SVG nudger</title>
+  <style>
+    :root {
+      --ink: #1b1f23;
+      --muted: #57606a;
+      --line: #d0d7de;
+      --panel: #f6f8fa;
+      --accent: #0b5fff;
+      --bg: #ffffff;
+      --danger: #cf222e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #e6edf3;
+        --muted: #8b949e;
+        --line: #30363d;
+        --panel: #161b22;
+        --accent: #79c0ff;
+        --bg: #0d1117;
+        --danger: #ff7b72;
+      }
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    body {
+      display: grid;
+      grid-template-rows: auto auto 1fr auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+    }
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+      flex-wrap: wrap;
+    }
+    .bar label { color: var(--muted); }
+    input {
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 4px 6px;
+      width: 20ch;
+    }
+    button {
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 4px 10px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: .45; cursor: default; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .spacer { flex: 1 1 auto; }
+    .hint {
+      color: var(--muted);
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--line);
+      font-size: 12px;
+    }
+    #stage {
+      overflow: auto;
+      padding: 24px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      outline: none;
+    }
+    #canvas {
+      position: relative;
+      flex: 0 0 auto;
+      background: #fff;
+      border: 1px solid var(--line);
+      line-height: 0;
+    }
+    #canvas svg {
+      display: block;
+      touch-action: none;
+      user-select: none;
+      cursor: default;
+    }
+    #canvas svg * { cursor: move; }
+    .selection {
+      position: absolute;
+      border: 1.5px solid var(--accent);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, .7) inset;
+      pointer-events: none;
+      box-sizing: border-box;
+    }
+    #statusbar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 6px 12px;
+      border-top: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #selinfo { color: var(--ink); }
+    #message { margin-left: auto; }
+    #message.error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <header class="bar">
+    <label for="file">design</label>
+    <input id="file" list="designs" value="current.svg" spellcheck="false" autocomplete="off">
+    <datalist id="designs"></datalist>
+    <button id="reload" title="Reload from disk">reload</button>
+    <button id="save" title="Save (Ctrl+S)">save</button>
+    <button id="download" title="Download a copy">download</button>
+    <button id="open" title="Open a local .svg file" hidden>open local</button>
+    <span class="spacer"></span>
+    <button id="undo" title="Undo (Ctrl+Z)">undo</button>
+    <button id="redo" title="Redo (Ctrl+Shift+Z)">redo</button>
+    <a id="view" href="./?file=current.svg">viewer</a>
+  </header>
+  <div class="hint">
+    Click a piece to select it. Drag or arrow keys nudge (Shift = 10 units).
+    Alt+click picks the exact shape under the pointer. Esc deselects.
+  </div>
+  <main id="stage" tabindex="0">
+    <div id="canvas"></div>
+  </main>
+  <footer id="statusbar">
+    <span id="filelabel">…</span>
+    <span id="selinfo">click a piece</span>
+    <span id="message"></span>
+  </footer>
+
+  <script>
+    // ---------------------------------------------------------------------
+    // SVG nudger
+    //
+    // Plain static SVGs, no build step. The file is fetched inline so each
+    // piece is a real DOM element: click it, drag it, or nudge it with the
+    // arrow keys. Movements are stored as a translate prepended to the
+    // element's original transform, then saved back to the design.
+    // ---------------------------------------------------------------------
+    const $ = (id) => document.getElementById(id);
+
+    const fileInput = $('file');
+    const fileList = $('designs');
+    const stage = $('stage');
+    const canvas = $('canvas');
+    const fileLabel = $('filelabel');
+    const selInfo = $('selinfo');
+    const messageEl = $('message');
+    const viewLink = $('view');
+    const openBtn = $('open');
+
+    const selBox = document.createElement('div');
+    selBox.className = 'selection';
+    selBox.hidden = true;
+    canvas.appendChild(selBox);
+
+    const state = {
+      svg: null,
+      file: 'current.svg',
+      fileHandle: null,
+      byPath: new Map(),       // path -> element
+      pathOf: new WeakMap(),   // element -> path
+      baseTransform: new Map(),// path -> original transform (or null)
+      offsets: new Map(),      // path -> {x, y}
+      history: [{}],
+      cursor: 0,
+      selected: null,
+      drag: null,
+      dirty: false,
+    };
+
+    const IGNORED = new Set([
+      'defs', 'title', 'desc', 'metadata', 'style', 'script',
+      'lineargradient', 'radialgradient', 'clippath', 'mask', 'pattern',
+      'marker', 'filter', 'symbol',
+    ]);
+
+    const round3 = (n) => Math.round(n * 1000) / 1000;
+    const fmt = (n) => {
+      const r = round3(n);
+      return Object.is(r, -0) ? '0' : String(r);
+    };
+
+    // ---------------------------------------------------------------------
+    // Loading & indexing
+    // ---------------------------------------------------------------------
+
+    function indexElements(root, prefix) {
+      let i = 0;
+      for (const child of root.children) {
+        const p = prefix ? `${prefix}.${i}` : String(i);
+        state.byPath.set(p, child);
+        state.pathOf.set(child, p);
+        indexElements(child, p);
+        i++;
+      }
+    }
+
+    function loadFromText(text, name, handle = null) {
+      const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+      const parseError = doc.querySelector('parsererror');
+      if (parseError) {
+        setMessage('parse error: ' + parseError.textContent.trim().split('\n')[0], true);
+        return false;
+      }
+      if (doc.documentElement.localName !== 'svg') {
+        setMessage('not an <svg> file', true);
+        return false;
+      }
+
+      const svg = document.importNode(doc.documentElement, true);
+      if (!svg.hasAttribute('xmlns')) {
+        svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      }
+
+      state.svg = svg;
+      state.file = name;
+      state.fileHandle = handle;
+      state.selected = null;
+      state.drag = null;
+      state.dirty = false;
+      state.offsets = new Map();
+      state.history = [{}];
+      state.cursor = 0;
+      state.byPath = new Map();
+      state.pathOf = new WeakMap();
+      state.baseTransform = new Map();
+
+      indexElements(svg, '');
+      for (const [p, el] of state.byPath) {
+        state.baseTransform.set(p, el.getAttribute('transform'));
+      }
+
+      canvas.replaceChildren(svg, selBox);
+      selBox.hidden = true;
+      fileInput.value = name;
+
+      updateViewerLink();
+      updateOverlay();
+      updateStatus();
+      setMessage('loaded ' + name);
+      refreshDesignList();
+      return true;
+    }
+
+    async function loadFromServer(name) {
+      if (!name) name = 'current.svg';
+      let res;
+      try {
+        res = await fetch(name + '?t=' + Date.now(), { cache: 'no-store' });
+      } catch (err) {
+        setMessage('fetch failed: ' + err.message, true);
+        return;
+      }
+      if (!res.ok) {
+        setMessage(`cannot load ${name}: ${res.status} ${res.statusText}`, true);
+        return;
+      }
+      const text = await res.text();
+      if (loadFromText(text, name)) {
+        history.replaceState(null, '', '?file=' + encodeURIComponent(name));
+      }
+    }
+
+    async function reloadCurrent() {
+      if (state.dirty && !confirm('Discard unsaved changes?')) return;
+      if (state.fileHandle) {
+        try {
+          const file = await state.fileHandle.getFile();
+          loadFromText(await file.text(), state.fileHandle.name, state.fileHandle);
+          return;
+        } catch (err) {
+          setMessage('reload failed: ' + err.message, true);
+          return;
+        }
+      }
+      await loadFromServer(fileInput.value.trim() || state.file);
+    }
+
+    async function openLocal() {
+      if (!window.showOpenFilePicker) return;
+      try {
+        const [handle] = await window.showOpenFilePicker({
+          types: [{ description: 'SVG image', accept: { 'image/svg+xml': ['.svg'] } }],
+        });
+        const file = await handle.getFile();
+        if (loadFromText(await file.text(), handle.name, handle)) {
+          setMessage('opened ' + handle.name);
+        }
+      } catch (err) {
+        if (err && err.name !== 'AbortError') {
+          setMessage('open failed: ' + err.message, true);
+        }
+      }
+    }
+
+    async function refreshDesignList() {
+      try {
+        const res = await fetch('/__svg/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const options = (data.designs || []).map((name) => {
+          const opt = document.createElement('option');
+          opt.value = name;
+          return opt;
+        });
+        fileList.replaceChildren(...options);
+      } catch {
+        // older server or offline: the filename box still works
+      }
+    }
+
+    // ---------------------------------------------------------------------
+    // Transforms
+    // ---------------------------------------------------------------------
+
+    function applyOffset(path) {
+      const el = state.byPath.get(path);
+      if (!el) return;
+
+      const base = state.baseTransform.get(path);
+      const o = state.offsets.get(path);
+      const moved = o && (Math.abs(o.x) > 1e-9 || Math.abs(o.y) > 1e-9);
+
+      if (!moved) {
+        if (base === null) el.removeAttribute('transform');
+        else el.setAttribute('transform', base);
+        return;
+      }
+
+      const move = `translate(${fmt(o.x)}, ${fmt(o.y)})`;
+      el.setAttribute(
+        'transform',
+        base && base.trim() ? `${move} ${base.trim()}` : move,
+      );
+    }
+
+    function snapshot() {
+      const out = {};
+      for (const p of [...state.offsets.keys()].sort()) {
+        const o = state.offsets.get(p);
+        if (Math.abs(o.x) > 1e-9 || Math.abs(o.y) > 1e-9) {
+          out[p] = { x: round3(o.x), y: round3(o.y) };
+        }
+      }
+      return out;
+    }
+
+    function restore(snap) {
+      state.offsets = new Map(
+        Object.entries(snap).map(([p, v]) => [p, { x: v.x, y: v.y }]),
+      );
+      for (const p of state.byPath.keys()) applyOffset(p);
+      updateOverlay();
+      updateStatus();
+    }
+
+    function commit(before) {
+      const current = snapshot();
+      if (JSON.stringify(current) === JSON.stringify(before)) return;
+      state.history = state.history.slice(0, state.cursor + 1);
+      state.history.push(current);
+      state.cursor = state.history.length - 1;
+      state.dirty = true;
+      updateStatus();
+    }
+
+    function undo() {
+      if (state.cursor <= 0) return;
+      state.cursor--;
+      restore(state.history[state.cursor]);
+      state.dirty = true;
+      updateStatus();
+    }
+
+    function redo() {
+      if (state.cursor >= state.history.length - 1) return;
+      state.cursor++;
+      restore(state.history[state.cursor]);
+      state.dirty = true;
+      updateStatus();
+    }
+
+    // ---------------------------------------------------------------------
+    // Selection
+    // ---------------------------------------------------------------------
+
+    function isIgnored(el) {
+      for (let n = el; n && n !== state.svg; n = n.parentNode) {
+        if (IGNORED.has((n.localName || '').toLowerCase())) return true;
+      }
+      return false;
+    }
+
+    /**
+     * The piece a click means. Prefer the nearest ancestor with an id (so an
+     * authored group counts as one piece); otherwise the top-level child of
+     * <svg>. Alt+click drills down to the exact element under the pointer.
+     */
+    function pieceFor(target, drill) {
+      if (!state.svg || !(target instanceof Element)) return null;
+      if (target === state.svg || !state.svg.contains(target)) return null;
+      if (isIgnored(target)) return null;
+      if (drill) return target;
+
+      for (let n = target; n && n !== state.svg; n = n.parentNode) {
+        if (n.hasAttribute && n.hasAttribute('id')) return n;
+      }
+
+      let n = target;
+      while (n.parentNode && n.parentNode !== state.svg) n = n.parentNode;
+      return n.parentNode === state.svg ? n : null;
+    }
+
+    function select(el) {
+      state.selected = el;
+      updateOverlay();
+      updateStatus();
+    }
+
+    function labelFor(el) {
+      if (!el) return '';
+      const id = el.getAttribute('id');
+      return id ? `${el.localName}#${id}` : el.localName;
+    }
+
+    function updateOverlay() {
+      const el = state.selected;
+      if (!el || !el.isConnected) {
+        selBox.hidden = true;
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      const c = canvas.getBoundingClientRect();
+      const pad = 3;
+      selBox.hidden = false;
+      selBox.style.left = r.left - c.left - pad + 'px';
+      selBox.style.top = r.top - c.top - pad + 'px';
+      selBox.style.width = Math.max(1, r.width + pad * 2) + 'px';
+      selBox.style.height = Math.max(1, r.height + pad * 2) + 'px';
+    }
+
+    function updateStatus() {
+      fileLabel.textContent = state.file + (state.dirty ? ' • unsaved' : '');
+
+      const el = state.selected;
+      if (!el) {
+        selInfo.textContent = 'click a piece';
+        return;
+      }
+      const p = state.pathOf.get(el);
+      const o = p ? state.offsets.get(p) : null;
+      const off = o && (o.x || o.y)
+        ? ` translate(${fmt(o.x)}, ${fmt(o.y)})`
+        : '';
+      selInfo.textContent = labelFor(el) + off;
+    }
+
+    function updateViewerLink() {
+      viewLink.href = './?file=' + encodeURIComponent(state.file);
+      viewLink.hidden = !!state.fileHandle;
+    }
+
+    let messageTimer;
+    function setMessage(text, isError = false) {
+      messageEl.textContent = text;
+      messageEl.classList.toggle('error', isError);
+      clearTimeout(messageTimer);
+      messageTimer = setTimeout(() => {
+        messageEl.textContent = '';
+      }, isError ? 6000 : 2500);
+    }
+
+    // ---------------------------------------------------------------------
+    // Coordinate helpers
+    // ---------------------------------------------------------------------
+
+    /**
+     * Convert a client-pixel delta into a translation in `piece`'s parent
+     * coordinate system, which is where our prepended translate lives.
+     */
+    function clientDeltaToParent(piece, dxClient, dyClient) {
+      const parent = piece.parentNode;
+      const ctm = parent.getScreenCTM && parent.getScreenCTM();
+      if (!ctm) return { x: dxClient, y: dyClient };
+      const inv = ctm.inverse();
+      const q0 = new DOMPoint(0, 0).matrixTransform(inv);
+      const q1 = new DOMPoint(dxClient, dyClient).matrixTransform(inv);
+      return { x: q1.x - q0.x, y: q1.y - q0.y };
+    }
+
+    /**
+     * Convert a delta in root SVG user units (viewBox units) into the same
+     * translation in `piece`'s parent coordinate system. This keeps the arrow
+     * keys moving visually in the arrow's direction even when a parent group
+     * is scaled or rotated.
+     */
+    function rootDeltaToParent(piece, dxRoot, dyRoot) {
+      const root = state.svg;
+      const parent = piece.parentNode;
+      const rootCtm = root.getScreenCTM && root.getScreenCTM();
+      const parentCtm = parent.getScreenCTM && parent.getScreenCTM();
+      if (!rootCtm || !parentCtm) return { x: dxRoot, y: dyRoot };
+
+      const p0 = new DOMPoint(0, 0).matrixTransform(rootCtm);
+      const p1 = new DOMPoint(dxRoot, dyRoot).matrixTransform(rootCtm);
+      const inv = parentCtm.inverse();
+      const q0 = p0.matrixTransform(inv);
+      const q1 = p1.matrixTransform(inv);
+      return { x: q1.x - q0.x, y: q1.y - q0.y };
+    }
+
+    // ---------------------------------------------------------------------
+    // Pointer: click to select, drag to move
+    // ---------------------------------------------------------------------
+
+    function onPointerDown(event) {
+      if (event.button !== 0) return;
+
+      const target = event.target;
+      if (target === selBox) return;
+
+      if (!state.svg || target === state.svg || target === canvas) {
+        select(null);
+        return;
+      }
+
+      const piece = pieceFor(target, event.altKey);
+      if (!piece) {
+        select(null);
+        return;
+      }
+
+      stage.focus({ preventScroll: true });
+      select(piece);
+
+      const path = state.pathOf.get(piece);
+      if (!path) return;
+
+      const current = state.offsets.get(path) || { x: 0, y: 0 };
+      state.drag = {
+        pointerId: event.pointerId,
+        path,
+        piece,
+        startX: event.clientX,
+        startY: event.clientY,
+        orig: { x: current.x, y: current.y },
+        before: snapshot(),
+        moved: false,
+      };
+
+      try {
+        state.svg.setPointerCapture(event.pointerId);
+      } catch {
+        // pointer capture is best effort
+      }
+      event.preventDefault();
+    }
+
+    function onPointerMove(event) {
+      const drag = state.drag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 2) return;
+
+      drag.moved = true;
+      const delta = clientDeltaToParent(drag.piece, dx, dy);
+      state.offsets.set(drag.path, {
+        x: drag.orig.x + delta.x,
+        y: drag.orig.y + delta.y,
+      });
+      applyOffset(drag.path);
+      updateOverlay();
+      updateStatus();
+      event.preventDefault();
+    }
+
+    function onPointerUp(event) {
+      const drag = state.drag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+
+      state.drag = null;
+      try {
+        state.svg.releasePointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+
+      if (drag.moved) commit(drag.before);
+    }
+
+    // ---------------------------------------------------------------------
+    // Keyboard: arrows nudge, modifiers undo/redo/save
+    // ---------------------------------------------------------------------
+
+    function onKeyDown(event) {
+      const tag = (event.target && event.target.tagName || '').toLowerCase();
+      const inField =
+        tag === 'input' || tag === 'textarea' || tag === 'select' ||
+        (event.target && event.target.isContentEditable);
+
+      const mod = event.ctrlKey || event.metaKey;
+
+      if (mod && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        save();
+        return;
+      }
+      if (inField) return;
+
+      if (mod && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        redo();
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        select(null);
+        return;
+      }
+
+      const dirs = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+      };
+      const dir = dirs[event.key];
+      if (!dir || !state.selected) return;
+
+      event.preventDefault();
+
+      const piece = state.selected;
+      const path = state.pathOf.get(piece);
+      if (!path) return;
+
+      const step = event.shiftKey ? 10 : 1;
+      const delta = rootDeltaToParent(piece, dir[0] * step, dir[1] * step);
+      const before = snapshot();
+      const current = state.offsets.get(path) || { x: 0, y: 0 };
+      state.offsets.set(path, {
+        x: current.x + delta.x,
+        y: current.y + delta.y,
+      });
+      applyOffset(path);
+      updateOverlay();
+      updateStatus();
+      commit(before);
+    }
+
+    // ---------------------------------------------------------------------
+    // Saving
+    // ---------------------------------------------------------------------
+
+    function serializeSvg() {
+      const clone = state.svg.cloneNode(true);
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      return new XMLSerializer().serializeToString(clone);
+    }
+
+    function downloadSvg(text) {
+      const blob = new Blob([text], { type: 'image/svg+xml' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = state.file;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMessage('downloaded ' + state.file);
+    }
+
+    async function saveLocally(text) {
+      if (window.showSaveFilePicker) {
+        try {
+          if (!state.fileHandle) {
+            state.fileHandle = await window.showSaveFilePicker({
+              suggestedName: state.file,
+              types: [
+                {
+                  description: 'SVG image',
+                  accept: { 'image/svg+xml': ['.svg'] },
+                },
+              ],
+            });
+          }
+          const writable = await state.fileHandle.createWritable();
+          await writable.write(text);
+          await writable.close();
+          state.dirty = false;
+          updateViewerLink();
+          updateStatus();
+          setMessage('saved to ' + state.fileHandle.name);
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          setMessage('save failed: ' + err.message, true);
+          return;
+        }
+      }
+      downloadSvg(text);
+    }
+
+    async function save() {
+      if (!state.svg) return;
+      const text = serializeSvg();
+
+      // Files opened locally save back through their handle.
+      if (state.fileHandle) {
+        await saveLocally(text);
+        return;
+      }
+
+      // Otherwise save to the design folder the server is serving, so the
+      // viewer (and every other device) sees the change.
+      try {
+        const res = await fetch(
+          '/__svg/save?file=' + encodeURIComponent(state.file),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'image/svg+xml' },
+            body: text,
+          },
+        );
+        if (res.ok) {
+          state.dirty = false;
+          updateStatus();
+          refreshDesignList();
+          setMessage('saved ' + state.file);
+          return;
+        }
+        if (res.status !== 404 && res.status !== 405) {
+          setMessage('server save refused (' + res.status + '), saving locally…', true);
+        }
+      } catch {
+        // fall through to a local save
+      }
+
+      await saveLocally(text);
+    }
+
+    // ---------------------------------------------------------------------
+    // Wiring
+    // ---------------------------------------------------------------------
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', updateOverlay);
+    stage.addEventListener('scroll', updateOverlay, { passive: true });
+
+    fileInput.addEventListener('change', () => {
+      loadFromServer(fileInput.value.trim() || 'current.svg');
+    });
+
+    $('reload').addEventListener('click', reloadCurrent);
+    $('save').addEventListener('click', save);
+    $('download').addEventListener('click', () => {
+      if (state.svg) downloadSvg(serializeSvg());
+    });
+    $('undo').addEventListener('click', undo);
+    $('redo').addEventListener('click', redo);
+    openBtn.addEventListener('click', openLocal);
+
+    window.addEventListener('beforeunload', (event) => {
+      if (state.dirty) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
+
+    if (window.showOpenFilePicker) openBtn.hidden = false;
+
+    const initialFile = new URLSearchParams(location.search).get('file') || 'current.svg';
+    fileInput.value = initialFile;
+    loadFromServer(initialFile);
+  </script>
+</body>
+</html>

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SVG design preview</title>
+  <style>
+    :root {
+      --ink: #1b1f23;
+      --muted: #57606a;
+      --line: #d0d7de;
+      --panel: #f6f8fa;
+      --accent: #0b5fff;
+      --bg: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #e6edf3;
+        --muted: #8b949e;
+        --line: #30363d;
+        --panel: #161b22;
+        --accent: #79c0ff;
+        --bg: #0d1117;
+      }
+    }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
+    body {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+    }
+    header label { color: var(--muted); }
+    input {
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 4px 6px;
+      width: 22ch;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    #status { color: var(--muted); margin-left: auto; white-space: nowrap; }
+    #stage {
+      overflow: auto;
+      padding: 24px;
+      display: grid;
+      place-items: start center;
+    }
+    #stage img {
+      display: block;
+      max-width: none;
+      border: 1px solid var(--line);
+      background: #fff;
+    }
+    .hint { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <label for="file">design</label>
+    <input id="file" list="designs" value="current.svg" spellcheck="false" autocomplete="off">
+    <datalist id="designs"></datalist>
+    <a id="edit" href="edit.html?file=current.svg">nudge it</a>
+    <a id="raw" href="current.svg">open raw svg</a>
+    <span class="hint">edit the .svg, save, this updates</span>
+    <span id="status">…</span>
+  </header>
+  <main id="stage"></main>
+
+  <script>
+    // Live preview for plain .svg files. No litmd, no fences, no build step:
+    // the file is fetched with a cache-buster and swapped in when its text
+    // changes, so editing the .svg in any editor updates the page.
+    const fileInput = document.getElementById('file');
+    const fileList = document.getElementById('designs');
+    const stage = document.getElementById('stage');
+    const rawLink = document.getElementById('raw');
+    const editLink = document.getElementById('edit');
+    const statusEl = document.getElementById('status');
+
+    const params = new URLSearchParams(location.search);
+    if (params.get('file')) fileInput.value = params.get('file');
+
+    async function refreshDesignList() {
+      try {
+        const res = await fetch('/__svg/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        fileList.replaceChildren(...(data.designs || []).map((name) => {
+          const opt = document.createElement('option');
+          opt.value = name;
+          return opt;
+        }));
+      } catch {
+        // older server: the filename box still works
+      }
+    }
+
+    const img = document.createElement('img');
+    img.alt = 'svg design';
+    stage.appendChild(img);
+
+    let activeFile = '';
+    let lastText = '';
+    let lastObjectUrl = '';
+
+    async function tick() {
+      const file = fileInput.value.trim() || 'current.svg';
+      if (file !== activeFile) {
+        activeFile = file;
+        lastText = '';
+        rawLink.href = file;
+        editLink.href = 'edit.html?file=' + encodeURIComponent(file);
+        history.replaceState(null, '', '?file=' + encodeURIComponent(file));
+      }
+
+      let res;
+      try {
+        res = await fetch(file + '?t=' + Date.now(), { cache: 'no-store' });
+      } catch (err) {
+        statusEl.textContent = 'fetch failed: ' + err.message;
+        return;
+      }
+      if (!res.ok) {
+        statusEl.textContent = res.status + ' ' + res.statusText + ' — ' + file;
+        return;
+      }
+
+      const text = await res.text();
+      if (text === lastText) return;
+      lastText = text;
+
+      if (lastObjectUrl) URL.revokeObjectURL(lastObjectUrl);
+      lastObjectUrl = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+      img.src = lastObjectUrl;
+      statusEl.textContent = 'updated ' + new Date().toLocaleTimeString();
+    }
+
+    fileInput.addEventListener('change', () => { activeFile = ''; tick(); });
+    refreshDesignList();
+    tick();
+    setInterval(tick, 500);
+  </script>
+</body>
+</html>
